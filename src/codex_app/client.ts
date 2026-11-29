@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -68,6 +69,7 @@ export class CodexAppClient extends EventEmitter {
   private socket: WebSocket | null = null;
   private requestId = 0;
   private pending = new Map<string, { resolve: (value: unknown) => void; reject: (reason: unknown) => void }>();
+  private serverRequestIds = new Map<string, string | number>();
   private desiredRunning = false;
   private startPromise: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -138,6 +140,7 @@ export class CodexAppClient extends EventEmitter {
     this.socket?.close();
     this.child?.kill('SIGTERM');
     this.rejectPending(new Error('Codex app bridge stopped'));
+    this.serverRequestIds.clear();
     this.socket = null;
     this.child = null;
     this.connected = false;
@@ -278,14 +281,25 @@ export class CodexAppClient extends EventEmitter {
   }
 
   async respond(requestId: string | number, result: unknown): Promise<void> {
-    this.send({ jsonrpc: '2.0', id: requestId, result });
+    this.replyToServer(requestId, { result });
   }
 
   async respondError(requestId: string | number, message: string): Promise<void> {
-    this.send({ jsonrpc: '2.0', id: requestId, error: { code: -32000, message } });
+    this.replyToServer(requestId, { error: { code: -32000, message } });
+  }
+
+  private replyToServer(requestId: string | number, response: Record<string, unknown>): void {
+    const localId = String(requestId);
+    if (!this.serverRequestIds.has(localId)) {
+      throw new Error('This Codex request is no longer active; request the action again.');
+    }
+    const originalId = this.serverRequestIds.get(localId)!;
+    this.send({ jsonrpc: '2.0', id: originalId, ...response });
+    this.serverRequestIds.delete(localId);
   }
 
   private async startServer(): Promise<void> {
+    this.serverRequestIds.clear();
     if (this.child && this.child.exitCode === null) {
       this.logger.warn('codex.app-server.stale_child_replaced');
       this.child.kill('SIGTERM');
@@ -433,7 +447,11 @@ export class CodexAppClient extends EventEmitter {
     }
 
     if ('id' in message && 'method' in message) {
-      this.emit('serverRequest', message satisfies JsonRpcServerRequest);
+      // Storage uses text IDs, but JSON-RPC distinguishes numeric 0 from string "0".
+      // Keep the original ID on this connection and give controllers an opaque token.
+      const localId = `codex-request:${randomUUID()}`;
+      this.serverRequestIds.set(localId, message.id);
+      this.emit('serverRequest', { ...message, id: localId } satisfies JsonRpcServerRequest);
       return;
     }
 
@@ -452,6 +470,7 @@ export class CodexAppClient extends EventEmitter {
     }
     this.accountIdentity = null;
     this.accountRateLimits = null;
+    this.serverRequestIds.clear();
     this.rejectPending(new Error(`codex app-server disconnected: ${JSON.stringify(meta)}`));
     this.emit('disconnected', meta);
     if (this.desiredRunning) {
