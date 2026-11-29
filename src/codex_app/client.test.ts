@@ -6,6 +6,62 @@ import { CodexAppClient, mergeModelCatalog } from './client.js';
 import { Logger } from '../logger.js';
 import type { ModelInfo } from '../types.js';
 
+function serverRequestHarness() {
+  const client = new CodexAppClient(
+    'codex', '', false,
+    new Logger('error', path.join(os.tmpdir(), 'dispatch-codex-request-ids.test.log')),
+  ) as any;
+  const sent: any[] = [];
+  const received: any[] = [];
+  client.socket = {
+    readyState: WebSocket.OPEN,
+    send(raw: string) { sent.push(JSON.parse(raw)); },
+    close() {},
+  };
+  client.on('serverRequest', (request: any) => received.push(request));
+  const receive = (id: string | number) => client.handleMessage(JSON.stringify({
+    jsonrpc: '2.0', id, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'test-thread', turnId: 'test-turn', command: 'pwd' },
+  }));
+  return { client, sent, received, receive };
+}
+
+test('server replies preserve numeric and string RPC IDs through text-only storage', async () => {
+  const { client, sent, received, receive } = serverRequestHarness();
+  receive(0);
+  receive('0');
+  assert.notEqual(received[0].id, received[1].id);
+  const persistedIds = received.map(request => String(request.id));
+  await client.respond(persistedIds[0], { decision: 'accept' });
+  await client.respondError(persistedIds[1], 'unsupported');
+  assert.deepEqual(sent, [
+    { jsonrpc: '2.0', id: 0, result: { decision: 'accept' } },
+    { jsonrpc: '2.0', id: '0', error: { code: -32000, message: 'unsupported' } },
+  ]);
+  await assert.rejects(client.respond(persistedIds[0], { decision: 'accept' }), /no longer active/);
+  assert.equal(sent.length, 2);
+});
+
+test('stale approvals cannot answer a reused server ID after disconnect', async () => {
+  const { client, sent, received, receive } = serverRequestHarness();
+  receive(0);
+  const staleId = String(received[0].id);
+  client.handleDisconnect({ source: 'test' });
+  receive(0);
+  await assert.rejects(client.respond(staleId, { decision: 'accept' }), /no longer active/);
+  assert.equal(sent.length, 0);
+  await client.respond(String(received[1].id), { decision: 'decline' });
+  assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 0, result: { decision: 'decline' } }]);
+});
+
+test('stopping the client invalidates outstanding server requests', async () => {
+  const { client, sent, received, receive } = serverRequestHarness();
+  receive(12);
+  await client.stop();
+  await assert.rejects(client.respond(String(received[0].id), { decision: 'accept' }), /no longer active/);
+  assert.equal(sent.length, 0);
+});
+
 test('mergeModelCatalog prepends overlay models and lets overlay defaults win', () => {
   const baseModels: ModelInfo[] = [
     {
