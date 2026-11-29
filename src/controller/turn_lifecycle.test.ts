@@ -5,8 +5,14 @@ import test from 'node:test';
 import { Logger } from '../logger.js';
 import { TurnLifecycleCoordinator } from './turn_lifecycle.js';
 
-test('handleTurnCompleted sends quota guidance instead of a generic completed message', async () => {
+async function checkCompletedTurnOutput(
+  rawText: string,
+  state: 'completed' | 'quota_exhausted',
+  expected: RegExp,
+  html: boolean,
+): Promise<void> {
   const sentMessages: string[] = [];
+  const htmlMessages: string[] = [];
   const coordinator = new TurnLifecycleCoordinator({
     logger: new Logger('error', path.join(os.tmpdir(), 'telegram-codex-turn-lifecycle.test.log')),
     codexAppSyncOnTurnComplete: false,
@@ -25,6 +31,7 @@ test('handleTurnCompleted sends quota guidance instead of a generic completed me
       sentMessages.push(text);
       return 1;
     },
+    async sendHtmlMessage(_scopeId, text) { htmlMessages.push(text); return 1; },
     async renderPlanCard() {},
     async finalizeGuidedPlanTurn() {},
     markQueuedTurnCompleted() {},
@@ -55,9 +62,9 @@ test('handleTurnCompleted sends quota guidance instead of a generic completed me
     previewActive: false,
     draftId: null,
     draftText: null,
-    buffer: '',
+    buffer: rawText,
     finalText: null,
-    completionState: 'quota_exhausted',
+    completionState: state,
     completionStatusText: 'failed',
     completionErrorText: 'Insufficient quota',
     interruptRequested: false,
@@ -91,8 +98,17 @@ test('handleTurnCompleted sends quota guidance instead of a generic completed me
     resolver() {},
   });
 
-  assert.equal(sentMessages.length, 1);
-  assert.match(sentMessages[0] ?? '', /额度已用尽/);
+  const output = html ? htmlMessages : sentMessages;
+  assert.equal(output.length, 1);
+  assert.match(output[0] ?? '', expected);
+}
+
+test('handleTurnCompleted sends quota guidance instead of a generic completed message', async () => {
+  await checkCompletedTurnOutput('', 'quota_exhausted', /额度已用尽/, false);
+});
+
+test('handleTurnCompleted formats final-only answers when no stream messages were rendered', async () => {
+  await checkCompletedTurnOutput('**Ready** `pwd`', 'completed', /^<b>Ready<\/b> <code>pwd<\/code>$/, true);
 });
 
 test('abandonTurnsByProfile only clears matching profile turns and restarts queued scopes once', async () => {
@@ -126,6 +142,7 @@ test('abandonTurnsByProfile only clears matching profile turns and restarts queu
     async sendMessage() {
       return 1;
     },
+    async sendHtmlMessage() { return 1; },
     async renderPlanCard() {},
     async finalizeGuidedPlanTurn() {},
     markQueuedTurnCompleted() {},

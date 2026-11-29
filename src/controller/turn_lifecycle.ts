@@ -2,7 +2,7 @@ import { t } from '../i18n.js';
 import type { Logger } from '../logger.js';
 import type { AppLocale } from '../types.js';
 import { resolveTelegramRenderRoute, type TelegramRenderRoute } from '../telegram/rendering.js';
-import { chunkTelegramMessage } from '../telegram/text.js';
+import { renderTelegramMarkdown } from '../telegram/markdown.js';
 import type { GuidedPlanTurnState } from './guided_plan.js';
 import { formatTurnCompletionText, resolveTurnCompletion } from './turn_completion.js';
 import type { ToolBatchState, TurnRenderingState, TurnSegmentState } from './turn_rendering.js';
@@ -61,6 +61,7 @@ interface TurnLifecycleHost {
   ) => Promise<void>;
   retirePreviewMessage: (scopeId: string, messageId: number, text: string, turnId?: string) => Promise<void>;
   sendMessage: (scopeId: string, text: string) => Promise<number>;
+  sendHtmlMessage: (scopeId: string, text: string) => Promise<number>;
   renderPlanCard: (active: ActiveTurnLifecycleState) => Promise<void>;
   finalizeGuidedPlanTurn: (active: ActiveTurnLifecycleState) => Promise<void>;
   markQueuedTurnCompleted: (queueId: string) => void;
@@ -217,9 +218,12 @@ export class TurnLifecycleCoordinator {
       await this.host.queueRender(active, { forceStatus: true, forceStream: true });
       const renderedMessages = active.segments.reduce((count, segment) => count + segment.messages.length, 0);
       if (renderedMessages === 0) {
-        const finalChunks = chunkTelegramMessage(rawText, undefined, formatTurnCompletionText(locale, completion, 'plain'));
+        const finalChunks = renderTelegramMarkdown(rawText);
+        if (finalChunks.length === 0) {
+          await this.host.sendMessage(active.scopeId, formatTurnCompletionText(locale, completion, 'plain'));
+        }
         for (const chunk of finalChunks) {
-          await this.host.sendMessage(active.scopeId, chunk);
+          await this.host.sendHtmlMessage(active.scopeId, chunk.html);
         }
       }
       shouldMarkPartialOutput = completion.state !== 'completed'
