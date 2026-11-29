@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import type { Logger } from '../logger.js';
 import type { AppLocale, PendingApprovalRecord } from '../types.js';
 import { t } from '../i18n.js';
-import { chunkTelegramStreamMessage, clipTelegramDraftMessage } from '../telegram/text.js';
+import { clipTelegramDraftMessage, TELEGRAM_STREAM_MESSAGE_LIMIT } from '../telegram/text.js';
+import { renderTelegramMarkdown } from '../telegram/markdown.js';
 import { renderActiveTurnStatus } from './status.js';
 import type { RawExecCommandEvent, TurnOutputKind } from './activity.js';
 
@@ -83,8 +84,8 @@ interface TurnRenderingHost {
   };
   localeForChat: (scopeId: string) => AppLocale;
   countQueuedTurns: (scopeId: string) => number;
-  sendMessage: (scopeId: string, text: string, inlineKeyboard?: InlineKeyboard) => Promise<number>;
-  editMessage: (scopeId: string, messageId: number, text: string, inlineKeyboard?: InlineKeyboard) => Promise<void>;
+  sendHtmlMessage: (scopeId: string, text: string, inlineKeyboard?: InlineKeyboard) => Promise<number>;
+  editHtmlMessage: (scopeId: string, messageId: number, text: string, inlineKeyboard?: InlineKeyboard) => Promise<void>;
   deleteMessage: (scopeId: string, messageId: number) => Promise<void>;
   sendDraft: (scopeId: string, draftId: number, text: string) => Promise<void>;
   syncTurnStatus: (active: TurnRenderingState, force: boolean) => Promise<void>;
@@ -296,20 +297,20 @@ export class TurnRenderingCoordinator {
     const locale = this.host.localeForChat(active.scopeId);
     const streamingSegment = this.findStreamingSegment(active);
     if (streamingSegment) {
-      return clipTelegramDraftMessage(streamingSegment.text, t(locale, 'working'));
+      return clipTelegramDraftMessage(renderTelegramMarkdown(streamingSegment.text).map(chunk => chunk.text).join(''), t(locale, 'working'));
     }
     return null;
   }
 
   private async syncSegmentTimeline(active: TurnRenderingState, segment: TurnSegmentState): Promise<void> {
-    const chunks = chunkTelegramStreamMessage(segment.text);
+    const chunks = renderTelegramMarkdown(segment.text, TELEGRAM_STREAM_MESSAGE_LIMIT).map(chunk => chunk.html);
     let index = 0;
     while (index < chunks.length) {
       const chunk = chunks[index]!;
       const existing = segment.messages[index];
       if (!existing) {
         try {
-          const messageId = await this.host.sendMessage(active.scopeId, chunk);
+          const messageId = await this.host.sendHtmlMessage(active.scopeId, chunk);
           segment.messages.push({ messageId, text: chunk });
           active.statusNeedsRebase = true;
         } catch (error) {
@@ -330,7 +331,7 @@ export class TurnRenderingCoordinator {
         continue;
       }
       try {
-        await this.host.editMessage(active.scopeId, existing.messageId, chunk);
+        await this.host.editHtmlMessage(active.scopeId, existing.messageId, chunk);
         existing.text = chunk;
         index += 1;
       } catch (error) {

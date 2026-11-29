@@ -85,6 +85,8 @@ DEFAULT_SANDBOX_MODE=workspace-write
 
 When Codex asks for permission, Telegram shows buttons such as Allow, Allow Session, Deny, and Details. This is the important mobile-control path; you do not need to use complex slash commands for normal work.
 
+Assistant answers are rendered with Telegram formatting for emphasis, code, quotes, and web links. Long answers keep their formatting across message boundaries. Local file links are shown as readable paths; they cannot open Mac files from a phone. Tables are shown as monospace text.
+
 ## Telegram setup notes
 
 For private use, `TG_ALLOWED_USER_ID` is the main security boundary. Only that Telegram user can control the bot.
